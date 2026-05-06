@@ -10,11 +10,11 @@ function App() {
   const [filter, setFilter] = useState('')
   const [typeFilter, setTypeFilter] = useState('all') // 'all', 'tv', 'radio'
   const [sourceFilter, setSourceFilter] = useState('all') // 'all', 'SATELLITE DIGITAL', etc
-  const [showDeleted, setShowDeleted] = useState(true)
+  const [showDeleted, setShowDeleted] = useState(false)
   const [sortBy, setSortBy] = useState('channelNumber')
   const [groupBy, setGroupBy] = useState('none')
 
-  const [categories, setCategories] = useState(['إسلامي', 'قرآن', 'أفلام', 'مسلسلات', 'أطفال', 'رياضة', 'أخبار', 'أفلام أجنبية', 'وثائقي'])
+  const [categories, setCategories] = useState(['إسلامي', 'تعليمي', 'أفلام', 'مسلسلات', 'أطفال', 'رياضة', 'أخبار', 'أفلام أجنبية', 'وثائقي','عام',])
   const [showCategoryManager, setShowCategoryManager] = useState(false)
   const [newCategory, setNewCategory] = useState('')
 
@@ -51,27 +51,53 @@ function App() {
     URL.revokeObjectURL(url)
   }, [originalContent, channels])
 
+  const handleSaveProject = useCallback(() => {
+    if (!originalContent) return
+    const projectData = {
+      version: 'tv-channel-manager-v1',
+      timestamp: new Date().toISOString(),
+      categories,
+      channels,
+      originalContent
+    }
+    const blob = new Blob([JSON.stringify(projectData, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `TVChannelManager_Project_${new Date().toISOString().slice(0, 10)}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+  }, [originalContent, channels, categories])
+
+  const handleLoadProject = useCallback((event) => {
+    const file = event.target.files[0]
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = (e) => {
+      try {
+        const projectData = JSON.parse(e.target.result)
+        if (projectData.version !== 'tv-channel-manager-v1') {
+          alert('Invalid project file format')
+          return
+        }
+        if (projectData.categories) setCategories(projectData.categories)
+        if (projectData.channels) setChannels(projectData.channels)
+        if (projectData.originalContent) setOriginalContent(projectData.originalContent)
+        if (projectData.modelInfo) setModelInfo(projectData.modelInfo)
+        setSelectedChannels(new Set())
+        setSourceFilter('all')
+        alert('Project loaded successfully')
+      } catch (err) {
+        alert('Error loading project: ' + err.message)
+      }
+    }
+    reader.readAsText(file)
+  }, [])
+
   const updateChannel = useCallback((id, updates) => {
     setChannels(prev => prev.map(ch =>
       ch.id === id ? { ...ch, ...updates } : ch
     ))
-  }, [])
-
-  const moveChannel = useCallback((id, direction) => {
-    setChannels(prev => {
-      const index = prev.findIndex(ch => ch.id === id)
-      if (index === -1) return prev
-      const newIndex = direction === 'up' ? index - 1 : index + 1
-      if (newIndex < 0 || newIndex >= prev.length) return prev
-      const newChannels = [...prev]
-      const [moved] = newChannels.splice(index, 1)
-      newChannels.splice(newIndex, 0, moved)
-      // Renumber channels after move
-      return newChannels.map((ch, idx) => ({
-        ...ch,
-        channelNumber: idx + 1
-      }))
-    })
   }, [])
 
   const toggleSelect = useCallback((id) => {
@@ -85,21 +111,6 @@ function App() {
       return newSet
     })
   }, [])
-
-  const selectAll = useCallback(() => {
-    setSelectedChannels(new Set(channels.map(ch => ch.id)))
-  }, [channels])
-
-  const deselectAll = useCallback(() => {
-    setSelectedChannels(new Set())
-  }, [])
-
-  const deleteSelected = useCallback(() => {
-    setChannels(prev => prev.map(ch => 
-      selectedChannels.has(ch.id) ? { ...ch, deleted: true } : ch
-    ))
-    setSelectedChannels(new Set())
-  }, [selectedChannels])
 
   const addCategory = () => {
     if (newCategory.trim() && !categories.includes(newCategory.trim())) {
@@ -156,8 +167,10 @@ function App() {
   const filteredChannels = channels
     .filter(ch => {
       if (!showDeleted && ch.deleted) return false;
-      if (typeFilter === 'tv' && ch.isRadio) return false;
-      if (typeFilter === 'radio' && !ch.isRadio) return false;
+      // Type filter: check isRadio flag or serviceType (2=radio, 10=advanced radio, 25=UHD)
+      const isRadioChannel = ch.isRadio || [2, 10].includes(ch.serviceType);
+      if (typeFilter === 'tv' && isRadioChannel) return false;
+      if (typeFilter === 'radio' && !isRadioChannel) return false;
       if (sourceFilter !== 'all' && ch.source !== sourceFilter) return false;
       
       return ch.name.toLowerCase().includes(filter.toLowerCase()) ||
@@ -173,6 +186,104 @@ function App() {
 
   const uniqueSources = [...new Set(channels.map(ch => ch.source))].filter(Boolean)
 
+  const reorderChannel = useCallback((id, newNumber, currentFilteredChannels) => {
+    const visibleChannels = currentFilteredChannels || filteredChannels
+    const targetNum = Math.max(1, Math.min(newNumber, visibleChannels.length))
+    setChannels(prev => {
+      const currentIndex = prev.findIndex(ch => ch.id === id)
+      if (currentIndex === -1) return prev
+      // Find insertion point in full array based on filtered position
+      const targetChannel = visibleChannels[targetNum - 1]
+      let insertIndex = targetChannel ? prev.findIndex(ch => ch.id === targetChannel.id) : prev.length
+      if (insertIndex === -1) insertIndex = prev.length
+      const newChannels = [...prev]
+      const [moved] = newChannels.splice(currentIndex, 1)
+      // Adjust insertIndex if we removed before it
+      const adjustedInsertIndex = currentIndex < insertIndex ? insertIndex - 1 : insertIndex
+      newChannels.splice(adjustedInsertIndex, 0, moved)
+      // Split into visible (passes current filters) and hidden
+      const isChannelVisible = (ch) => {
+        if (!showDeleted && ch.deleted) return false
+        const isRadioChannel = ch.isRadio || [2, 10].includes(ch.serviceType)
+        if (typeFilter === 'tv' && isRadioChannel) return false
+        if (typeFilter === 'radio' && !isRadioChannel) return false
+        if (sourceFilter !== 'all' && ch.source !== sourceFilter) return false
+        return true
+      }
+      const visible = newChannels.filter(isChannelVisible)
+      const hidden = newChannels.filter(ch => !isChannelVisible(ch))
+      // Renumber visible 1..N, then hidden N+1..end
+      return [
+        ...visible.map((ch, idx) => {
+          const newChannelNum = idx + 1
+          const radioFlag = (ch.originalMajorNumber ?? 0) & 0x4000
+          return { ...ch, channelNumber: newChannelNum, originalMajorNumber: newChannelNum | radioFlag }
+        }),
+        ...hidden.map((ch, idx) => {
+          const newChannelNum = visible.length + idx + 1
+          const radioFlag = (ch.originalMajorNumber ?? 0) & 0x4000
+          return { ...ch, channelNumber: newChannelNum, originalMajorNumber: newChannelNum | radioFlag }
+        })
+      ]
+    })
+  }, [filteredChannels, showDeleted, typeFilter, sourceFilter])
+
+  const moveChannel = useCallback((id, direction, currentFilteredChannels) => {
+    const visibleChannels = currentFilteredChannels || filteredChannels
+    const visibleIndex = visibleChannels.findIndex(ch => ch.id === id)
+    if (visibleIndex === -1) return
+    const newVisibleIndex = direction === 'up' ? visibleIndex - 1 : visibleIndex + 1
+    if (newVisibleIndex < 0 || newVisibleIndex >= visibleChannels.length) return
+    const targetChannel = visibleChannels[newVisibleIndex]
+    setChannels(prev => {
+      const currentIndex = prev.findIndex(ch => ch.id === id)
+      const targetIndex = prev.findIndex(ch => ch.id === targetChannel.id)
+      if (currentIndex === -1 || targetIndex === -1) return prev
+      const newChannels = [...prev]
+      const [moved] = newChannels.splice(currentIndex, 1)
+      const adjustedTargetIndex = currentIndex < targetIndex ? targetIndex - 1 : targetIndex
+      newChannels.splice(adjustedTargetIndex, 0, moved)
+      // Split into visible and hidden, renumber visible 1..N
+      const isChannelVisible = (ch) => {
+        if (!showDeleted && ch.deleted) return false
+        const isRadioChannel = ch.isRadio || [2, 10].includes(ch.serviceType)
+        if (typeFilter === 'tv' && isRadioChannel) return false
+        if (typeFilter === 'radio' && !isRadioChannel) return false
+        if (sourceFilter !== 'all' && ch.source !== sourceFilter) return false
+        return true
+      }
+      const visible = newChannels.filter(isChannelVisible)
+      const hidden = newChannels.filter(ch => !isChannelVisible(ch))
+      return [
+        ...visible.map((ch, idx) => {
+          const newChannelNum = idx + 1
+          const radioFlag = (ch.originalMajorNumber ?? 0) & 0x4000
+          return { ...ch, channelNumber: newChannelNum, originalMajorNumber: newChannelNum | radioFlag }
+        }),
+        ...hidden.map((ch, idx) => {
+          const newChannelNum = visible.length + idx + 1
+          const radioFlag = (ch.originalMajorNumber ?? 0) & 0x4000
+          return { ...ch, channelNumber: newChannelNum, originalMajorNumber: newChannelNum | radioFlag }
+        })
+      ]
+    })
+  }, [filteredChannels, showDeleted, typeFilter, sourceFilter])
+
+  const selectAll = useCallback(() => {
+    setSelectedChannels(new Set(filteredChannels.map(ch => ch.id)))
+  }, [filteredChannels])
+
+  const deselectAll = useCallback(() => {
+    setSelectedChannels(new Set())
+  }, [])
+
+  const deleteSelected = useCallback(() => {
+    setChannels(prev => prev.map(ch => 
+      selectedChannels.has(ch.id) ? { ...ch, deleted: true } : ch
+    ))
+    setSelectedChannels(new Set())
+  }, [selectedChannels])
+
   return (
     <div className="app">
       <header className="header">
@@ -185,15 +296,27 @@ function App() {
               onChange={handleFileLoad}
               style={{ display: 'none' }}
             />
-            <span className="btn btn-primary">Load TLL File</span>
+            <span className="btn btn-primary">Load TLL</span>
+          </label>
+          <label className="file-input">
+            <input
+              type="file"
+              accept=".json"
+              onChange={handleLoadProject}
+              style={{ display: 'none' }}
+            />
+            <span className="btn btn-secondary">Load Project</span>
           </label>
           {channels.length > 0 && (
             <>
               <button className="btn btn-secondary" onClick={() => setShowCategoryManager(true)}>
                 Categories
               </button>
+              <button className="btn btn-secondary" onClick={handleSaveProject}>
+                Save Project
+              </button>
               <button className="btn btn-primary" onClick={handleSave}>
-                Save Changes
+                Export TLL
               </button>
             </>
           )}
@@ -280,9 +403,27 @@ function App() {
             </div>
           </div>
 
-          <div className="stats">
-            Total: {channels.length} channels | Filtered: {filteredChannels.length} | Selected: {selectedChannels.size}
-          </div>
+          {(() => {
+            const totalTV = channels.filter(ch => !ch.isRadio && ![2, 10].includes(ch.serviceType)).length;
+            const totalRadio = channels.filter(ch => ch.isRadio || [2, 10].includes(ch.serviceType)).length;
+            const filteredTV = filteredChannels.filter(ch => !ch.isRadio && ![2, 10].includes(ch.serviceType)).length;
+            const filteredRadio = filteredChannels.filter(ch => ch.isRadio || [2, 10].includes(ch.serviceType)).length;
+            const sourceBreakdown = [...new Set(channels.map(ch => ch.source))].filter(Boolean).map(src => {
+              const total = channels.filter(ch => ch.source === src).length;
+              const filtered = filteredChannels.filter(ch => ch.source === src).length;
+              return { source: src, total, filtered };
+            });
+            return (
+              <div className="stats">
+                <span>Total: {channels.length} (TV: {totalTV}, Radio: {totalRadio})</span>
+                <span> | Filtered: {filteredChannels.length} (TV: {filteredTV}, Radio: {filteredRadio})</span>
+                <span> | Selected: {selectedChannels.size}</span>
+                {sourceBreakdown.map(({ source, total, filtered }) => (
+                  <span key={source}> | {getSourceLabel(source)}: {filtered}/{total}</span>
+                ))}
+              </div>
+            );
+          })()}
 
           <div className="channel-list">
             <div className="channel-header">
@@ -324,7 +465,8 @@ function App() {
                         <input
                           type="number"
                           value={channel.channelNumber}
-                          onChange={(e) => updateChannel(channel.id, { channelNumber: parseInt(e.target.value) || 0 })}
+                          onChange={(e) => reorderChannel(channel.id, parseInt(e.target.value) || 0, filteredChannels)}
+                          onBlur={(e) => reorderChannel(channel.id, parseInt(e.target.value) || channel.channelNumber, filteredChannels)}
                           className="num-input"
                           disabled={channel.deleted}
                         />
@@ -378,7 +520,7 @@ function App() {
                           <>
                             <button
                               className="btn-icon"
-                              onClick={() => moveChannel(channel.id, 'up')}
+                              onClick={() => moveChannel(channel.id, 'up', filteredChannels)}
                               disabled={index === 0}
                               title="Move Up"
                             >
@@ -386,7 +528,7 @@ function App() {
                             </button>
                             <button
                               className="btn-icon"
-                              onClick={() => moveChannel(channel.id, 'down')}
+                              onClick={() => moveChannel(channel.id, 'down', filteredChannels)}
                               disabled={index === filteredChannels.length - 1}
                               title="Move Down"
                             >
@@ -407,7 +549,7 @@ function App() {
       {channels.length === 0 && (
         <div className="empty-state">
           <h2>No channels loaded</h2>
-          <p>Click "Load TLL File" to open an LG GlobalClone channel list file.</p>
+          <p>Click "Load TLL" to import from TV, or "Load Project" to resume editing.</p>
         </div>
       )}
 
